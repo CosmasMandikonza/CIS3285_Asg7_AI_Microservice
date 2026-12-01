@@ -1,0 +1,144 @@
+name: Unit 11 eShop live browser evidence
+on:
+  push:
+    branches:
+      - unit11-eshop-live-evidence
+    paths:
+      - .github/workflows/unit11-eshop-live-capture.yml
+permissions:
+  contents: write
+
+jobs:
+  eShop-live:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Check out temporary evidence branch
+        uses: actions/checkout@v4
+
+      - name: Check out the professor's exact .NET 10 eShop fork
+        uses: actions/checkout@v4
+        with:
+          repository: Scholastica-CS-Dept/eShop_F2026
+          ref: main
+          path: eshop
+          persist-credentials: false
+
+      - name: Install .NET 10 SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+
+      - name: Install Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Verify Docker engine
+        run: |
+          dotnet --version
+          docker version
+          docker info --format '{{.ServerVersion}}'
+
+      - name: Install eShop Playwright dependencies
+        working-directory: eshop
+        run: |
+          npm ci
+          npx playwright install --with-deps chromium
+
+      - name: Add evidence captures to eShop's own browser tests
+        working-directory: eshop
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path('e2e/BrowseItemTest.spec.ts')
+          s = p.read_text()
+          s += """
+          test('Unit 11 live evidence: storefront and resources dashboard', async ({ page, browser }) => {
+            await page.goto('/');
+            await expect(page.getByRole('heading', { name: 'Ready for a new adventure?' })).toBeVisible();
+            await page.screenshot({ path: 'evidence/eshop-storefront.png', fullPage: true });
+
+            // Dashboard is local to the running eShop AppHost; never publish its login token.
+            const context = await browser.newContext({ ignoreHTTPSErrors: true });
+            const dashboard = await context.newPage();
+            try {
+              await dashboard.goto('https://localhost:19888/', { waitUntil: 'domcontentloaded', timeout: 12000 });
+              await dashboard.waitForTimeout(2000);
+              const text = await dashboard.locator('body').innerText();
+              if (text.includes('Resources') && !text.includes('Enter your access token')) {
+                await dashboard.screenshot({ path: 'evidence/aspire-resources.png', fullPage: true });
+                console.log('Unit 11: Aspire resources screenshot captured');
+              } else {
+                console.log('Unit 11: dashboard accessible but not authenticated; skipping screenshot');
+              }
+            } catch (error) {
+              console.log('Unit 11: Aspire dashboard screenshot unavailable: ' + String(error));
+            } finally {
+              await context.close();
+            }
+          });
+          """
+          p.write_text(s)
+
+          p = Path('e2e/CheckoutTest.spec.ts')
+          s = p.read_text()
+          needle = "  await expect(page.locator('.order-number')).toHaveCount(existingOrderCount + 1);"
+          assert needle in s, "Checkout completion assertion changed in upstream"
+          s = s.replace(needle, needle + "\n  await page.screenshot({ path: 'evidence/eshop-checkout-confirmed.png', fullPage: true });")
+          p.write_text(s)
+          Path('evidence').mkdir(exist_ok=True)
+          PY
+
+      - name: Run actual eShop app, login, browse, cart and checkout in Chromium
+        id: browser_tests
+        continue-on-error: true
+        working-directory: eshop
+        env:
+          ESHOP_USE_HTTP_ENDPOINTS: "1"
+          USERNAME1: bob
+          PASSWORD: 'Pass123$'
+          ASPIRE_DASHBOARD_UNSECURED_ALLOW_ANONYMOUS: "true"
+          DOTNET_DASHBOARD_UNSECURED_ALLOW_ANONYMOUS: "true"
+          CI: "true"
+        shell: bash
+        run: |
+          set -o pipefail
+          npm run test:e2e 2>&1 | tee ../eshop-browser-run.log
+
+      - name: Upload original screenshots and browser report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: unit11-eshop-evidence
+          path: |
+            eshop/evidence/
+            eshop/playwright-report/
+            eshop-browser-run.log
+          retention-days: 7
+          if-no-files-found: warn
+
+      - name: Save text-encoded screenshots for Word report generation
+        if: always()
+        env:
+          RUN_OUTCOME: ${{ steps.browser_tests.outcome }}
+        shell: bash
+        run: |
+          mkdir -p unit11-evidence
+          {
+            echo "Codebase: Scholastica-CS-Dept/eShop_F2026 @ main"
+            echo "Evidence: real Playwright browser run, not sample screenshots"
+            echo "Playwright outcome: $RUN_OUTCOME"
+          } > unit11-evidence/run-summary.txt
+          for file in eshop/evidence/*.png; do
+            if [ -f "$file" ]; then
+              name="$(basename "$file")"
+              base64 -w0 "$file" > "unit11-evidence/${name}.b64.txt"
+              echo "Captured screenshot: $name" >> unit11-evidence/run-summary.txt
+            fi
+          done
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add unit11-evidence
+          git commit -m "Save live Unit 11 eShop screenshot evidence" || true
+          git push origin HEAD:unit11-eshop-live-evidence
