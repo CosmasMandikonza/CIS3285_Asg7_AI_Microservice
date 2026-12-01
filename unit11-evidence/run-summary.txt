@@ -1,0 +1,6 @@
+Codebase: Scholastica-CS-Dept/eShop_F2026 @ main
+Evidence: real Playwright browser run, not sample screenshots
+Playwright outcome: success
+Captured screenshot: aspire-resources.png
+Captured screenshot: eshop-checkout-confirmed.png
+Captured screenshot: eshop-storefront.png
