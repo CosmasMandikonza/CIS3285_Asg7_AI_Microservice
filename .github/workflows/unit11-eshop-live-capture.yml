@@ -57,6 +57,8 @@ jobs:
           test('Unit 11 live evidence: storefront and resources dashboard', async ({ page, browser }) => {
             await page.goto('/');
             await expect(page.getByRole('heading', { name: 'Ready for a new adventure?' })).toBeVisible();
+            await expect(page.locator('.catalog-product').first()).toBeVisible({ timeout: 30000 });
+            await page.waitForTimeout(1000);
             await page.screenshot({ path: 'evidence/eshop-storefront.png', fullPage: true });
 
             // Dashboard is local to the running eShop AppHost; never publish its login token.
