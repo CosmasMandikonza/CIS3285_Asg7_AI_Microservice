@@ -1,0 +1,60 @@
+name: Unit 13 ISP baseline and refactor
+on:
+  push:
+    branches: [unit13-isp-verification]
+    paths: ['.github/workflows/unit13-isp.yml']
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check out exact worksheet revision
+        uses: actions/checkout@v4
+        with:
+          repository: dotnet/eShop
+          ref: f75cb1d7f56b6a65dbe0eb578a3e8317a542d6bd
+          path: eshop
+          persist-credentials: false
+      - name: Install SDK specified by global.json
+        uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: eshop/global.json
+      - name: Baseline basket unit tests
+        working-directory: eshop
+        run: |
+          git rev-parse HEAD
+          dotnet --version
+          dotnet test --project tests/Basket.UnitTests/Basket.UnitTests.csproj
+      - name: Apply interface segregation refactor
+        working-directory: eshop
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          def replace(path, old, new):
+              p = Path(path)
+              text = p.read_text(encoding='utf-8-sig')
+              assert text.count(old) == 1, f'Unexpected source: {path}'
+              p.write_text(text.replace(old, new), encoding='utf-8')
+          repo = 'src/Basket.API/Repositories/'
+          Path(repo + 'IBasketRemover.cs').write_text('namespace eShop.Basket.API.Repositories;\n\npublic interface IBasketRemover\n{\n    Task<bool> DeleteBasketAsync(string id);\n}\n')
+          replace(repo + 'IBasketRepository.cs', 'public interface IBasketRepository\n', 'public interface IBasketRepository : IBasketRemover\n')
+          replace(repo + 'IBasketRepository.cs', '    Task<bool> DeleteBasketAsync(string id);\n', '')
+          replace('src/Basket.API/IntegrationEvents/EventHandling/OrderStartedIntegrationEventHandler.cs', 'IBasketRepository repository,', 'IBasketRemover repository,')
+          replace('src/Basket.API/Extensions/Extensions.cs', 'builder.Services.AddSingleton<IBasketRepository, RedisBasketRepository>();', 'builder.Services.AddSingleton<IBasketRepository, RedisBasketRepository>();\n        builder.Services.AddSingleton<IBasketRemover>(\n            services => services.GetRequiredService<IBasketRepository>());')
+          replace('tests/Basket.UnitTests/BasketServiceTests.cs', 'public async Task OrderStartedEventRemovesUsersBasket()\n    {\n        var repository = Substitute.For<IBasketRepository>();', 'public async Task OrderStartedEventRemovesUsersBasket()\n    {\n        var repository = Substitute.For<IBasketRemover>();')
+          PY
+          git add -N src/Basket.API/Repositories/IBasketRemover.cs
+          git diff --stat
+          git diff > ../unit13-isp.patch
+      - name: Refactored basket unit tests
+        working-directory: eshop
+        run: dotnet test --project tests/Basket.UnitTests/Basket.UnitTests.csproj
+      - name: Upload actual patch
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: unit13-isp-patch
+          path: unit13-isp.patch
+          if-no-files-found: warn
